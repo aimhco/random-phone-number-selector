@@ -1,99 +1,34 @@
-# Random Phone Number Selector (Mystery Messenger)
+# Mystery Messenger
 
-[![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=F0F0F0)](#)
-[![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=fff)](#)
-[![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](#)
-[![License](https://img.shields.io/badge/license-MIT-blue)](#)
+A macOS desktop app that picks a random phone number, saves it as **Test** in Contacts, and asks Messages to send one text.
 
-<p align="center"><img width="350" height="350" alt="phone_logo" src="assets/phone_logo.png" /></p>
+## Run
 
-Small Tkinter utility that collects a list of phone numbers, lets you draft a single message, and then (after confirmation) sends the message to one randomly selected number. The app also adds the number chosen to Contacts so Messages can deliver the iMessage/SMS.
-
-## Requirements
-
-- macOS with Contacts and Messages apps configured for SMS relay
-- Python 3.9+ (ships with Tkinter on macOS)
-
-## Setup
-
-1. Clone or download this directory.
-2. (Optional) Activate a virtual environment if you want to isolate dependencies.
-3. No additional packages are needed; the standard library covers everything.
-
-## Usage
+Use Python 3.12 with Tkinter, or run from the project directory with uv.
 
 ```bash
-python3 phone_numbers.py
+uv run phone_numbers.py
 ```
 
-1. Enter phone numbers one at a time and click **Add Another Phone Number** (or press Enter) to build the list. Press **OK** to move to the message window once you have at least one number.
-<p align="center"><img width="400" alt="step1" src="assets/step1.png" /></p>
+Configure SMS forwarding from your iPhone and allow your terminal or launcher to automate Contacts and Messages when prompted. You can review these permissions in System Settings → Privacy & Security → Automation.
 
-2. Draft your message and press **OK**.
-<p align="center"><img width="400" alt="step2" src="assets/step2.png" /></p>
+## How it works
 
-3. You will be prompted to confirm.
-<p align="center"><img width="250" alt="step3" src="assets/step3.png" /></p>
+1. Enter numbers with **Add** or Return. Select an entry and click **Remove** to delete it. **Next** includes a number still in the entry field.
+2. Draft your message. **Back** keeps the draft while you edit the list.
+3. Choose **Send…** and confirm. The app picks one number and saves a new **Test** contact.
+4. After Contacts saves the card, the app waits three seconds for the name to refresh, then sends once. A delayed name lookup in Messages cannot block the send. If saving fails, the app stops before sending.
 
-4. When confirmed, the app randomly picks one saved number, adds a "Test" contact to Contacts, and sends the SMS through Messages.
-<p align="center"><img width="250" alt="step4" src="assets/step4.png" />
-<img width="400" alt="step5" src="assets/step5.png" /></p>
+## Privacy and delivery
 
+The app keeps the selection out of its interface and terminal output. Contacts and Messages control their own displays, so the number may still be visible there. Messages may display the number until its contact information refreshes. Each new run creates a fresh contact after confirmation.
 
-### macOS Permissions
+A successful send means Messages accepted the request. If the send status is unknown, check Messages before starting over to avoid a duplicate text.
 
-The application requires the following macOS permissions:
-- Access to **Contacts** app
-- Access to **Messages** app
-- SMS must be set up and configured in Messages
+## Tests
 
-## Notes
+Run `python3 -m unittest -v` with Tkinter installed. Tests simulate the interface and macOS calls without changing Contacts or sending texts.
 
-- The script hides which number was chosen to keep the selection random.
-- AppleScript commands run synchronously via `osascript`; failures will show up in the GUI and stdout.
-- Cleanup removes both windows after completion or cancellation.
+## License and contact
 
-## Limitations
-
-- **macOS Only**: Requires macOS operating system for Contacts and Messages integration
-- **SMS Setup Required**: Messages app must be configured for SMS
-- **Fixed Contact Name**: All contacts are created with the name "Test"
-- **No Edit/Delete**: Cannot remove phone numbers once added (must restart app)
-
-## Troubleshooting
-
-### "Failed to add contact" error
-- Ensure the Contacts app is accessible
-- Check System Preferences > Security & Privacy > Privacy > Contacts
-- Grant Terminal (or your Python interpreter) access to Contacts
-
-### "Failed to send SMS" error
-- Ensure the Messages app is open and configured for SMS
-- Check that your Mac is connected to your iPhone for SMS relay
-- Verify System Preferences > Security & Privacy > Privacy > Automation permissions
-
-### Application doesn't start
-- Verify Python 3 is installed: `python3 --version`
-- Ensure tkinter is available: `python3 -m tkinter`
-
-## License
-
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
-
-## Contact
-
-Denny - denny@aimh.co
-
-Website: https://www.aimh.co
-
-Project Link: https://github.com/aimhco/random-phone-number-selector/
-
-## Acknowledgements
-
-This template was adapted from:
-[https://github.com/othneildrew/Best-README-Template](https://github.com/othneildrew/Best-README-Template).
-
-An extensive list of Shields.io badges: [https://github.com/inttter/md-badges](https://github.com/inttter/md-badges) 
-
-Templates for open source and other licenses: 
-[https://github.com/licenses/license-templates](https://github.com/licenses/license-templates) 
+[MIT](LICENSE) · [Denny](mailto:denny@aimh.co) · [AIMH](https://www.aimh.co) · [GitHub](https://github.com/aimhco/random-phone-number-selector/)

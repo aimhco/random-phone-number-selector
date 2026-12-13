@@ -1,336 +1,227 @@
 #!/usr/bin/env python3
-"""
-Phone Number Manager with GUI
-Handles phone number collection, message input, and macOS integration
-"""
+"""Mystery Messenger for macOS."""
 
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import random
 import subprocess
-import sys
-import os
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+
+ADD_CONTACT = '''
+on run argv
+    set recipientNumber to item 1 of argv
+    tell application "Contacts"
+        set newContact to make new person with properties {first name:"Test"}
+        make new phone at end of phones of newContact with properties {label:"mobile", value:recipientNumber}
+        save
+    end tell
+end run
+'''
+
+# Messages may not resolve a participant name until after the first text.
+CONTACT_REFRESH_SECONDS = 3
+LOGO = Path(__file__).resolve().parent / "assets" / "phone_logo.png"
+
+SEND_SMS = '''
+on run argv
+    set recipientNumber to item 1 of argv
+    set messageBody to item 2 of argv
+    tell application "Messages"
+        set targetService to 1st account whose service type = SMS
+        set targetBuddy to participant recipientNumber of targetService
+        send messageBody to targetBuddy
+    end tell
+end run
+'''
+
+
+def run_script(script, *args, timeout=30):
+    # Keep user input out of AppleScript source and diagnostics out of the terminal.
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-e", script, *args],
+        capture_output=True, check=True, timeout=timeout,
+    )
+    return result.stdout.strip()
 
 
 class PhoneNumberManager:
     def __init__(self):
-        self.phone_numbers = []
-        self.message_text = ""
         self.root = tk.Tk()
-        self.setup_main_window()
+        self.root.title("Mystery Messenger")
+        self.root.minsize(460, 390)
+        self.load_logo()
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.worker = ThreadPoolExecutor(max_workers=1)
+        self.busy = False
+        self.phone_numbers = []
+        self.selected = None
+        self.build_numbers()
+        self.build_message()
+        self.show_numbers()
 
-    def setup_main_window(self):
-        """Setup the main phone number input window"""
-        self.root.title("Phone Number Manager")
-        self.root.geometry("450x400")
-        self.root.configure(bg='#f0f0f0')
+    def load_logo(self):
+        self.logo = None
+        try:
+            image = tk.PhotoImage(master=self.root, file=str(LOGO))
+            self.logo = image.subsample(8, 8)
+            self.root.iconphoto(True, image)
+        except tk.TclError:
+            # Older Tk versions may lack PNG or window icon support.
+            pass
 
-        # Center the window
-        self.center_window(450, 400)
+    def header(self, page, title):
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(0, 10))
+        if self.logo is not None:
+            ttk.Label(row, image=self.logo).pack(side="left", padx=(0, 12))
+        text = ttk.Frame(row)
+        text.pack(side="left", fill="x", expand=True)
+        ttk.Label(text, text=title, font="TkHeadingFont").pack(anchor="w")
+        return text
 
-        # Title label
-        title_label = tk.Label(
-            self.root,
-            text="Phone Number Manager",
-            font=('Arial', 16, 'bold'),
-            bg='#f0f0f0'
-        )
-        title_label.pack(pady=10)
+    def build_numbers(self):
+        page = self.numbers = ttk.Frame(self.root, padding=20)
+        heading = self.header(page, "Phone numbers")
+        ttk.Label(heading, text="One number will be picked at random.").pack(anchor="w")
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=12)
+        self.entry = ttk.Entry(row)
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<Return>", lambda event: self.add_number())
+        ttk.Button(row, text="Add", command=self.add_number).pack(side="right")
+        box = ttk.Frame(page)
+        box.pack(fill="both", expand=True)
+        scroll = ttk.Scrollbar(box)
+        scroll.pack(side="right", fill="y")
+        self.listbox = tk.Listbox(box, height=8, exportselection=False,
+                                  yscrollcommand=scroll.set)
+        self.listbox.pack(fill="both", expand=True)
+        scroll.configure(command=self.listbox.yview)
+        self.listbox.bind("<BackSpace>", lambda event: self.remove_number())
+        self.listbox.bind("<Delete>", lambda event: self.remove_number())
+        footer = ttk.Frame(page)
+        footer.pack(fill="x", pady=(14, 0))
+        ttk.Button(footer, text="Remove", command=self.remove_number).pack(side="left")
+        ttk.Button(footer, text="Next", command=self.show_message).pack(side="right")
 
-        # Phone number input frame
-        input_frame = tk.Frame(self.root, bg='#f0f0f0')
-        input_frame.pack(pady=10)
+    def build_message(self):
+        page = self.compose = ttk.Frame(self.root, padding=20)
+        heading = self.header(page, "Message")
+        self.status = ttk.Label(heading)
+        self.status.pack(anchor="w")
+        self.draft = tk.Text(page, wrap="word", width=40, height=9, undo=True,
+                             font="TkTextFont", padx=8, pady=8)
+        self.draft.pack(fill="both", expand=True)
+        footer = ttk.Frame(page)
+        footer.pack(fill="x", pady=(14, 0))
+        self.back = ttk.Button(footer, text="Back", command=self.show_numbers)
+        self.back.pack(side="left")
+        self.send = ttk.Button(footer, text="Send…", command=self.confirm)
+        self.send.pack(side="right")
 
-        tk.Label(input_frame, text="Phone Number:", bg='#f0f0f0').pack(anchor='w')
-        self.phone_entry = tk.Entry(input_frame, width=30, font=('Arial', 12))
-        self.phone_entry.pack(pady=5)
-        self.phone_entry.focus()
+    def show_numbers(self):
+        self.compose.pack_forget()
+        self.numbers.pack(fill="both", expand=True)
+        self.entry.focus_set()
 
-        # Phone numbers list
-        list_frame = tk.Frame(self.root, bg='#f0f0f0')
-        list_frame.pack(pady=10, fill='both', expand=True)
+    def add_number(self):
+        number = self.entry.get().strip()
+        if not number:
+            messagebox.showwarning("Missing number", "Enter a phone number.")
+            return False
+        if number in self.phone_numbers:
+            messagebox.showwarning("Duplicate", "This number is already in the list.")
+            return False
+        self.phone_numbers.append(number)
+        self.listbox.insert(tk.END, number)
+        self.listbox.see(tk.END)
+        self.entry.delete(0, tk.END)
+        self.entry.focus_set()
+        return True
 
-        tk.Label(list_frame, text="Added Phone Numbers:", bg='#f0f0f0').pack(anchor='w')
+    def remove_number(self):
+        for index in reversed(self.listbox.curselection()):
+            self.phone_numbers.pop(index)
+            self.listbox.delete(index)
 
-        # Listbox with scrollbar
-        listbox_frame = tk.Frame(list_frame)
-        listbox_frame.pack(fill='both', expand=True, padx=10)
+    def show_message(self):
+        if self.entry.get().strip() or not self.phone_numbers:
+            if not self.add_number():
+                return
+        self.numbers.pack_forget()
+        self.compose.pack(fill="both", expand=True)
+        count = len(self.phone_numbers)
+        self.status.configure(text=f"Sending to 1 of {count} saved numbers." if count > 1
+                              else "Sending to the only number entered.")
+        self.draft.focus_set()
 
-        scrollbar = tk.Scrollbar(listbox_frame)
-        scrollbar.pack(side='right', fill='y')
+    def confirm(self):
+        if self.busy:
+            return
+        body = self.draft.get("1.0", "end-1c").strip()
+        if not body:
+            messagebox.showwarning("Empty message", "Enter a message first.")
+            return
+        if not messagebox.askyesno(
+            "Send message?", "Save one random number as “Test” and send your message?\n\n"
+            "Messages may briefly display the number before the name updates.",
+            default=messagebox.NO,
+        ):
+            return
+        self.busy = True
+        self.selected = random.choice(self.phone_numbers)
+        self.body = body
+        for widget in (self.back, self.send, self.draft):
+            widget.configure(state="disabled")
+        self.start(ADD_CONTACT, "Saving “Test” in Contacts…")
 
-        self.phone_listbox = tk.Listbox(
-            listbox_frame,
-            yscrollcommand=scrollbar.set,
-            font=('Arial', 10)
-        )
-        self.phone_listbox.pack(side='left', fill='both', expand=True)
-        scrollbar.config(command=self.phone_listbox.yview)
+    def start(self, script, status):
+        self.status.configure(text=status)
+        args = (self.selected, self.body) if script == SEND_SMS else (self.selected,)
+        future = self.worker.submit(run_script, script, *args)
+        self.root.after(100, self.poll, script, future)
 
-        # Buttons frame
-        button_frame = tk.Frame(self.root, bg='#f0f0f0')
-        button_frame.pack(pady=20)
-
-        # Buttons
-        add_btn = tk.Button(
-            button_frame,
-            text="Add Another Phone Number",
-            command=self.add_phone_number,
-            bg='#4CAF50',
-            fg='black',
-            font=('Arial', 10, 'bold'),
-            padx=10,
-            relief='raised',
-            bd=2
-        )
-        add_btn.pack(side='left', padx=5)
-
-        ok_btn = tk.Button(
-            button_frame,
-            text="OK",
-            command=self.proceed_to_message,
-            bg='#4CAF50',
-            fg='black',
-            font=('Arial', 10, 'bold'),
-            padx=20,
-            relief='raised',
-            bd=2
-        )
-        ok_btn.pack(side='left', padx=5)
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="Cancel",
-            command=self.cancel_operation,
-            bg='#4CAF50',
-            fg='black',
-            font=('Arial', 10, 'bold'),
-            padx=15,
-            relief='raised',
-            bd=2
-        )
-        cancel_btn.pack(side='left', padx=5)
-
-        # Bind Enter key to add phone number
-        self.phone_entry.bind('<Return>', lambda e: self.add_phone_number())
-
-    def center_window(self, width, height):
-        """Center window on screen"""
-        screen_width = self.root.winfo_screenwidth()
-        screen_height = self.root.winfo_screenheight()
-        x = (screen_width - width) // 2
-        y = (screen_height - height) // 2
-        self.root.geometry(f"{width}x{height}+{x}+{y}")
-
-    def add_phone_number(self):
-        """Add phone number to the list"""
-        phone = self.phone_entry.get().strip()
-        if phone:
-            if phone not in self.phone_numbers:
-                self.phone_numbers.append(phone)
-                self.phone_listbox.insert(tk.END, phone)
-                self.phone_entry.delete(0, tk.END)
-                print(f"Added phone number: {phone}")
+    def poll(self, script, future):
+        # All Tk calls stay on the main thread. Never retry a send automatically.
+        if not future.done():
+            self.root.after(100, self.poll, script, future)
+            return
+        try:
+            future.result()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            if script == ADD_CONTACT:
+                messagebox.showerror("Contact save failed", "No text was sent. Check Contacts "
+                                     "and your Automation permissions before trying again.")
             else:
-                messagebox.showwarning("Duplicate", "This phone number is already in the list!")
+                messagebox.showerror("Send status unknown", "Check Messages before trying "
+                                     "again. The text may already have been sent.")
+            self.root.destroy()
+            return
+
+        if script == ADD_CONTACT:
+            self.status.configure(text=f"Contact saved. Sending in {CONTACT_REFRESH_SECONDS} seconds…")
+            self.root.after(CONTACT_REFRESH_SECONDS * 1000, self.send_once)
         else:
-            messagebox.showwarning("Empty Field", "Please enter a phone number!")
+            messagebox.showinfo("Done", "Messages accepted the text for sending.")
+            self.root.destroy()
 
-    def proceed_to_message(self):
-        """Proceed to message input if we have phone numbers"""
-        if not self.phone_numbers:
-            messagebox.showwarning("No Phone Numbers", "Please add at least one phone number!")
-            return
+    def send_once(self):
+        self.start(SEND_SMS, "Sending via Messages…")
 
-        # Add current entry if it exists
-        current_phone = self.phone_entry.get().strip()
-        if current_phone and current_phone not in self.phone_numbers:
-            self.phone_numbers.append(current_phone)
-
-        print(f"Proceeding with {len(self.phone_numbers)} phone numbers: {self.phone_numbers}")
-        self.show_message_window()
-
-    def cancel_operation(self):
-        """Cancel and exit"""
-        self.root.destroy()
-
-    def show_message_window(self):
-        """Show the message input window"""
-        self.root.withdraw()  # Hide main window
-
-        # Create message window
-        self.message_window = tk.Toplevel()
-        self.message_window.title("Enter Message")
-        self.message_window.geometry("450x300")
-        self.message_window.configure(bg='#f0f0f0')
-        self.center_message_window(450, 300)
-
-        # Title
-        title_label = tk.Label(
-            self.message_window,
-            text="Enter Your Message",
-            font=('Arial', 16, 'bold'),
-            bg='#f0f0f0'
-        )
-        title_label.pack(pady=10)
-
-        # Message input
-        tk.Label(self.message_window, text="Message:", bg='#f0f0f0').pack(anchor='w', padx=20)
-
-        # Text area with scrollbar
-        text_frame = tk.Frame(self.message_window)
-        text_frame.pack(pady=10, padx=20, fill='both', expand=True)
-
-        text_scrollbar = tk.Scrollbar(text_frame)
-        text_scrollbar.pack(side='right', fill='y')
-
-        self.message_text_widget = tk.Text(
-            text_frame,
-            height=8,
-            font=('Arial', 12),
-            yscrollcommand=text_scrollbar.set,
-            wrap='word'
-        )
-        self.message_text_widget.pack(side='left', fill='both', expand=True)
-        text_scrollbar.config(command=self.message_text_widget.yview)
-
-        self.message_text_widget.focus()
-
-        # Buttons
-        button_frame = tk.Frame(self.message_window, bg='#f0f0f0')
-        button_frame.pack(pady=20)
-
-        ok_btn = tk.Button(
-            button_frame,
-            text="OK",
-            command=self.send_message,
-            bg='#4CAF50',
-            fg='black',
-            font=('Arial', 10, 'bold'),
-            padx=30,
-            relief='raised',
-            bd=2
-        )
-        ok_btn.pack(side='left', padx=10)
-
-        cancel_btn = tk.Button(
-            button_frame,
-            text="Cancel",
-            command=self.cancel_message,
-            bg='#4CAF50',
-            fg='black',
-            font=('Arial', 10, 'bold'),
-            padx=20,
-            relief='raised',
-            bd=2
-        )
-        cancel_btn.pack(side='left', padx=10)
-
-        # Handle window close
-        self.message_window.protocol("WM_DELETE_WINDOW", self.cancel_message)
-
-    def center_message_window(self, width, height):
-        """Center message window on screen"""
-        screen_width = self.message_window.winfo_screenwidth()
-        screen_height = self.message_window.winfo_screenheight()
-        x = (screen_width - width) // 2
-        y = (screen_height - height) // 2
-        self.message_window.geometry(f"{width}x{height}+{x}+{y}")
-
-    def send_message(self):
-        """Process the message and integrate with macOS"""
-        self.message_text = self.message_text_widget.get("1.0", tk.END).strip()
-
-        if not self.message_text:
-            messagebox.showwarning("Empty Message", "Please enter a message!")
-            return
-
-        # Select random phone number (but don't show it to user)
-        selected_phone = random.choice(self.phone_numbers)
-        print(f"Selected phone number: {selected_phone}")
-        print(f"Message: {self.message_text}")
-
-        # Show confirmation without revealing the phone number
-        result = messagebox.askyesno(
-            "Send Message",
-            f"Ready to send your message!\n\n"
-            f"This will add a new contact and send your message.\n\n"
-            f"Continue?"
-        )
-
-        if result:
-            try:
-                self.add_contact_to_system(selected_phone)
-                self.send_imessage(selected_phone, self.message_text)
-                messagebox.showinfo("Success", "Contact added and SMS sent!")
-            except Exception as e:
-                messagebox.showerror("Error", f"An error occurred: {str(e)}")
-
-        self.cleanup()
-
-    def add_contact_to_system(self, phone_number):
-        """Add contact to macOS Contacts app using AppleScript"""
-        applescript = f'''
-        tell application "Contacts"
-            set newContact to make new person
-            set first name of newContact to "Test"
-            make new phone at end of phones of newContact with properties {{label:"mobile", value:"{phone_number}"}}
-            save
-        end tell
-        '''
-
-        try:
-            subprocess.run(['osascript', '-e', applescript], check=True)
-            print(f"Added contact 'Test' with phone number: {phone_number}")
-        except subprocess.CalledProcessError as e:
-            print(f"Error adding contact: {e}")
-            raise Exception("Failed to add contact. Make sure Contacts app is accessible.")
-
-    def send_imessage(self, phone_number, message):
-        """Send SMS text message using AppleScript"""
-        # Clean the phone number and message for AppleScript
-        clean_phone = phone_number.replace('"', '\\"')
-        clean_message = message.replace('"', '\\"').replace('\n', '\\n')
-
-        applescript = f'''
-        tell application "Messages"
-            set targetService to 1st account whose service type = SMS
-            set targetBuddy to participant "{clean_phone}" of targetService
-            send "{clean_message}" to targetBuddy
-        end tell
-        '''
-
-        try:
-            subprocess.run(['osascript', '-e', applescript], check=True)
-            print(f"Sent SMS to {phone_number}: {message}")
-        except subprocess.CalledProcessError as e:
-            print(f"Error sending SMS: {e}")
-            raise Exception("Failed to send SMS. Make sure Messages app is accessible and SMS is set up.")
-
-    def cancel_message(self):
-        """Cancel message input and return to main window"""
-        self.message_window.destroy()
-        self.root.deiconify()  # Show main window again
-
-    def cleanup(self):
-        """Clean up and exit"""
-        if hasattr(self, 'message_window'):
-            self.message_window.destroy()
-        self.root.destroy()
+    def close(self):
+        if not self.busy:
+            self.root.destroy()
+        else:
+            self.root.bell()
 
     def run(self):
-        """Start the application"""
-        self.root.mainloop()
-
-
-def main():
-    """Main function to run the application"""
-    print("Starting Phone Number Manager...")
-    print("Note: This app requires macOS and proper permissions for Contacts and Messages.")
-
-    app = PhoneNumberManager()
-    app.run()
+        try:
+            self.root.mainloop()
+        finally:
+            self.worker.shutdown(wait=False)
 
 
 if __name__ == "__main__":
-    main()
+    PhoneNumberManager().run()
